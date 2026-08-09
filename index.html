@@ -1,0 +1,608 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Connector for Are.na — save any media in one click</title>
+  <meta name="description" content="Chrome extension: hover any image, GIF or video on the web and save it to your Are.na channel in one click." />
+  <link rel="icon" type="image/svg+xml" href="favicon.svg" />
+  <style>
+    @font-face {
+      font-family: 'Inter Saver';
+      src: url('fonts/inter-latin.woff2') format('woff2');
+      font-weight: 400 600; font-display: swap;
+    }
+    @font-face {
+      font-family: 'Inter Saver';
+      src: url('fonts/inter-cyrillic.woff2') format('woff2');
+      font-weight: 400 600; font-display: swap;
+      unicode-range: U+0301, U+0400-045F, U+0490-0491, U+04B0-04B1, U+2116;
+    }
+
+    /* Токены — те же, что в расширении (ui.js / popup.html) */
+    :root {
+      /* Страница — «бумага», как на референсе; вся типографика одним чернильным */
+      --paper: #e9e9e6;
+      --ink: #161616;
+      --bg: var(--paper);
+      --fg: var(--ink);
+      --muted: var(--ink);
+      --faint: var(--ink);
+      /* Плашки стекла внутри демо живут на тёмном фото — их не инвертируем */
+      --plate: rgba(255,255,255,.07);
+      --plate-hi: rgba(255,255,255,.14);
+      --green: #4ade80;
+      --red: #ff6b6b;
+      --sans: 'Inter Saver', Inter, system-ui, -apple-system, Helvetica, Arial, sans-serif;
+      --glass-bg: rgba(0,0,0,.28);
+      --glass-blur: blur(22px) contrast(.4) brightness(.75) saturate(1.3);
+      --glow:
+        inset 0 0 0 .5px rgba(255,255,255,.13),
+        inset 0 1px 0 rgba(255,255,255,.15),
+        inset 0 10px 18px -15px rgba(255,255,255,.22);
+      color-scheme: light;
+    }
+
+    * { box-sizing: border-box; }
+    html, body { height: 100%; }
+    html { background: var(--bg); }
+    body {
+      margin: 0;
+      font: 15px/1.5 var(--sans);
+      color: var(--fg);
+      background: transparent;
+      overflow-x: hidden;
+    }
+    /* лёгкое зерно бумаги поверх заливки, под контентом */
+    body::before {
+      content: ''; position: fixed; inset: 0; z-index: -1;
+      background-image: radial-gradient(rgba(0,0,0,.5) .5px, transparent .6px);
+      background-size: 4px 4px;
+      opacity: .05;
+      pointer-events: none;
+    }
+
+    /* Капс лендинга = капс расширения: 400, трекинг в минус */
+    .cap {
+      font: 10px/1 var(--sans); font-weight: 400;
+      letter-spacing: -.02em; text-transform: uppercase; color: var(--muted);
+    }
+
+    .page {
+      min-height: 100dvh;
+      display: flex; flex-direction: column;
+      padding: 6px; /* единый отступ до краёв экрана */
+    }
+
+    /* Лого-заставка: за контентом (z<0), но поверх зерна за счёт порядка в DOM */
+    .dvd {
+      position: fixed; top: 0; left: 0;
+      width: 60px; height: 60px;
+      z-index: -1;
+      will-change: transform;
+      pointer-events: none;
+    }
+    .dvd svg { width: 100%; height: 100%; display: block; }
+    @media (prefers-reduced-motion: reduce) { .dvd { display: none; } }
+
+    /* --- верхняя полоса: 6 колонок, все тексты одним стилем 14/17 --------- */
+    .bar {
+      display: grid;
+      grid-template-columns: repeat(6, 1fr);
+      gap: 16px;
+      align-items: start;
+      text-align: left;
+      /* один стиль на всё содержимое полосы */
+      font: 14px/17px var(--sans); font-weight: 400;
+      letter-spacing: -.02em; color: var(--ink);
+    }
+    .cell { min-width: 0; }
+    .c1 { grid-column: 1; display: flex; align-items: flex-start; gap: 8px; }
+    .c2 { grid-column: 2; margin: 0; font: inherit; letter-spacing: inherit; }
+    .c4 { grid-column: 4 / 6; display: flex; flex-direction: column; gap: 6px; }
+    .c6 { grid-column: 6; }
+
+
+    /* фичи: без плашек, просто тексты; всё наследует стиль полосы */
+    .feature .cap, .feature p {
+      font: inherit; letter-spacing: inherit; color: inherit;
+      text-transform: none; margin: 0;
+    }
+    /* буллет перед заголовком блока */
+    .feature .cap { display: block; }
+    .feature .cap::before { content: '\2022'; margin-right: 6px; }
+
+    /* Кнопка — чернильная плашка на бумаге */
+    .btn {
+      display: flex; width: 100%; align-items: center; justify-content: space-between; gap: 9px;
+      padding: 0;
+      background: var(--ink); color: var(--paper);
+      font: inherit; letter-spacing: inherit; /* тот же стиль, что у текстов полосы */
+      text-decoration: none;
+    }
+    .btn:hover { background: #000; }
+    /* Стрелка ↗ уходит в свой угол, следом из противоположного въезжает дублёр */
+    .btn .arr {
+      position: relative; width: 14px; height: 14px;
+      overflow: hidden; flex: none;
+    }
+    .btn .arr svg {
+      position: absolute; inset: 0; width: 14px; height: 14px;
+      fill: none; stroke: currentColor; stroke-width: 2.2;
+      stroke-linecap: round; stroke-linejoin: round;
+      transition: transform .3s cubic-bezier(.2, .7, .2, 1);
+    }
+    .btn .arr svg + svg { transform: translate(-130%, 130%); }
+    .btn:hover .arr svg:first-child { transform: translate(130%, -130%); }
+    .btn:hover .arr svg + svg { transform: translate(0, 0); }
+
+    /* --- герой: остался только демо-блок ---------------------------------- */
+    .hero {
+      flex: 1;
+      display: flex; flex-direction: column;
+      align-items: center; justify-content: flex-start;
+      padding: 8px 0 0;
+    }
+
+    /* --- демо: настоящая механика бейджа --------------------------------- */
+    .demo {
+      position: relative;
+      margin-top: auto; /* прибит к низу экрана, зазор — рама страницы */
+      width: min(560px, 100%, calc((100dvh - 250px) * 4 / 3));
+      min-width: 280px;
+    }
+    /* мягкое свечение позади, чтобы карточка не висела в пустоте */
+    .demo::before {
+      content: ''; position: absolute; inset: -12% -12% 0; /* вниз не тянем — карточка у края экрана */
+      background: radial-gradient(50% 50% at 60% 40%, rgba(0,0,0,.07), transparent 70%);
+      pointer-events: none;
+    }
+    .shot {
+      position: relative;
+      aspect-ratio: 4 / 3;
+      overflow: hidden;
+      background: #191d23; /* подложка, пока грузится видео */
+    }
+    .shot .photo {
+      position: absolute; inset: 0;
+      width: 100%; height: 100%;
+      object-fit: cover;
+      display: block;
+    }
+    .demo .hint { text-align: center; margin-bottom: 6px; }
+
+    /* --- поверхность из расширения (адаптированный ARENA_UI) ------------- */
+    .surface, .toast {
+      /* Локальные токены: бейдж всегда светлым по тёмному стеклу,
+         какой бы ни была страница вокруг */
+      --fg: #fff;
+      --muted: rgba(255,255,255,.55);
+      position: absolute;
+      font: 13px/1.4 var(--sans);
+      color: var(--fg);
+      border-radius: 6px;
+      background: var(--glass-bg);
+      backdrop-filter: var(--glass-blur);
+      -webkit-backdrop-filter: var(--glass-blur);
+      box-shadow: var(--glow);
+      z-index: 2;
+    }
+    @supports not (backdrop-filter: blur(1px)) {
+      .surface, .toast { background: rgba(12,12,12,.86); }
+    }
+    .surface {
+      top: 12px; right: 12px;
+      display: flex; flex-direction: column;
+      width: 26px; max-height: 82%;
+      padding: 2px; overflow: hidden;
+      cursor: pointer; user-select: none;
+      transition: width .18s ease, background .16s ease;
+    }
+    .surface:hover:not(.open), .surface.attract:not(.open) { width: 180px; background: rgba(0,0,0,.36); }
+    .surface.open { width: 220px; background: rgba(0,0,0,.36); cursor: default; }
+
+    .head {
+      display: flex; align-items: center; flex: none;
+      height: 22px; transition: height .16s ease;
+    }
+    .surface:hover .head, .surface.open .head, .surface.attract .head { height: 28px; }
+    .s-icon { width: 22px; flex: none; display: grid; place-items: center; }
+    .surface:hover .s-icon, .surface.open .s-icon, .surface.attract .s-icon { width: 28px; }
+    .mark { width: 15px; height: 15px; display: block; fill: currentColor; }
+    .surface:hover .mark, .surface.open .mark, .surface.attract .mark { width: 17px; height: 17px; }
+
+    .s-open {
+      display: none; flex: 1; min-width: 0;
+      align-items: center; gap: 8px; padding: 0 8px 0 4px;
+    }
+    .surface:hover:not(.open) .s-open, .surface.attract:not(.open) .s-open { display: flex; }
+    .s-name {
+      flex: 1; min-width: 0;
+      font: 12.5px/1 var(--sans); font-weight: 500;
+      overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    }
+    .s-caret { flex: none; display: grid; place-items: center; width: 14px; height: 14px; color: rgba(255,255,255,.75); }
+    .s-caret svg { width: 14px; height: 14px; display: block; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+    .s-save {
+      display: none; flex: none; align-self: stretch; aspect-ratio: 1;
+      place-items: center; border: 0; margin: 0; padding: 0;
+      border-radius: 4px; background: #fff; color: #0a0a0a; cursor: pointer;
+    }
+    .surface:hover:not(.open) .s-save, .surface.attract:not(.open) .s-save { display: grid; }
+    .s-save svg { width: 15px; height: 15px; display: block; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
+    .s-save:hover { background: #e4e4e4; }
+    .s-save.done { background: var(--green); color: #06301a; }
+
+    .s-title { display: none; flex: 1; text-align: center; }
+    .s-close {
+      display: none; width: 28px; height: 100%;
+      place-items: center; color: var(--muted); font-size: 13px; cursor: pointer;
+    }
+    .s-close:hover { color: var(--fg); }
+    .surface.open .s-title { display: block; }
+    .surface.open .s-close { display: grid; }
+
+    .sbody { display: none; flex-direction: column; flex: 1; min-height: 0; overflow-y: auto; scrollbar-width: thin; scrollbar-color: rgba(255,255,255,.25) transparent; }
+    .surface.open .sbody { display: flex; }
+    .searchbar { position: relative; flex: none; margin-top: 2px; }
+    .search {
+      width: 100%; height: 30px; border: 0; outline: none; border-radius: 4px;
+      background: var(--plate); padding: 0 30px 0 10px;
+      font: 12.5px/1 var(--sans); color: var(--fg);
+    }
+    .search::placeholder { color: var(--muted); }
+    .search:focus { background: rgba(255,255,255,.10); }
+    .mag { position: absolute; right: 9px; top: 50%; width: 13px; height: 13px; transform: translateY(-50%); fill: none; stroke: var(--muted); stroke-width: 1.5; }
+    .list { display: flex; flex-direction: column; gap: 2px; padding-top: 2px; flex: none; }
+    .group { padding: 14px 4px 6px; text-align: center; }
+    .row {
+      display: flex; align-items: center; gap: 10px;
+      min-height: 32px; padding: 2px 2px 2px 10px;
+      border-radius: 4px; background: var(--plate); cursor: pointer;
+    }
+    .row:hover, .row.active { background: var(--plate-hi); }
+    .row .title { flex: 1; min-width: 0; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .row.v-public .title { color: var(--green); }
+    .row.v-private .title { color: var(--red); }
+    .row .count { font: 11px/1 var(--sans); color: var(--muted); font-variant-numeric: tabular-nums; margin-right: 8px; }
+    .row:hover .count, .row.active .count { margin-right: 0; }
+    .row .go {
+      display: none; flex: none; width: 28px; height: 28px;
+      place-items: center; border-radius: 4px; background: #fff; color: #0a0a0a;
+    }
+    .row:hover .go, .row.active .go { display: grid; }
+    .row .go svg { width: 15px; height: 15px; display: block; fill: none; stroke: currentColor; stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; }
+
+    .toast {
+      top: 12px; left: 50%; transform: translateX(-50%);
+      display: none; align-items: stretch; gap: 6px;
+      max-width: 90%; padding: 2px; font-size: 12px;
+      animation: toast-in .14s ease;
+    }
+    @keyframes toast-in { from { opacity: 0; transform: translateX(-50%) translateY(-6px); } }
+    .toast.show { display: flex; }
+    .t-text { padding: 8px 10px; align-self: center; }
+    .t-open {
+      display: grid; place-items: center; padding: 0 12px; min-height: 28px;
+      border-radius: 4px; background: #fff; color: #0a0a0a;
+      font: 10px/1 var(--sans); font-weight: 500;
+      letter-spacing: -.02em; text-transform: uppercase; text-decoration: none;
+    }
+    .t-open:hover { background: #e4e4e4; }
+
+    /* --- подвал ---------------------------------------------------------- */
+    /* Прибит в левый нижний угол, в створ 1-й колонки */
+    .foot { position: fixed; left: 6px; bottom: 6px; }
+    .foot a { color: inherit; text-decoration: none; }
+    .foot a:hover { text-decoration: underline; }
+
+    /* --- появление ------------------------------------------------------- */
+    /* Ink bleed: три копии текста с фильтрами нарастающей силы, каждая видна
+       в своём кольце вокруг курсора. Сила эффекта сама сходит в ноль по радиусу,
+       а вход/выход — схлопыванием пятна (--r → 0), без прозрачности. */
+    @property --r {
+      syntax: '<length>';
+      initial-value: 0px;
+      inherits: true;
+    }
+    /* :where даёт нулевую специфичность: у .foot остаётся position: fixed */
+    :where(.ink-host) { position: relative; }
+    .ink-host { --r: 0px; transition: --r .3s ease; }
+    .ink-host:hover { --r: 84px; }
+    .ink-copy {
+      position: absolute; inset: 0;
+      pointer-events: none;
+      -webkit-mask-image: radial-gradient(circle var(--cr) at var(--mx, 50%) var(--my, 50%), #000 55%, transparent 100%);
+      mask-image: radial-gradient(circle var(--cr) at var(--mx, 50%) var(--my, 50%), #000 55%, transparent 100%);
+    }
+    .ink-copy.i1 { filter: url(#ink1); --cr: var(--r); }
+    .ink-copy.i2 { filter: url(#ink2); --cr: calc(var(--r) * .66); }
+    .ink-copy.i3 { filter: url(#ink3); --cr: calc(var(--r) * .38); }
+
+    /* Поэтапное появление: название → тайтл → список → кнопка → демо → подвал.
+       Шаг ~0.2с, фичи внутри списка догоняют друг друга короче. */
+    @media (prefers-reduced-motion: no-preference) {
+      .c1, .c2, .c4 .feature, .c6, .demo, .foot {
+        animation: rise .5s ease backwards;
+      }
+      .c1 { animation-delay: 0s; }
+      .c2 { animation-delay: .2s; }
+      .c4 .feature:nth-child(1) { animation-delay: .4s; }
+      .c4 .feature:nth-child(2) { animation-delay: .5s; }
+      .c4 .feature:nth-child(3) { animation-delay: .6s; }
+      .c6 { animation-delay: .8s; }
+      .demo { animation-delay: 1s; }
+      .foot { animation-delay: 1.2s; }
+      @keyframes rise { from { opacity: 0; transform: translateY(8px); } }
+
+      /* заставка появляется последней и без сдвига — она и так летит */
+      .dvd { animation: fade .8s ease backwards 1.4s; }
+      @keyframes fade { from { opacity: 0; } }
+    }
+
+    /* --- мобильный ------------------------------------------------------- */
+    @media (max-width: 820px) {
+      /* Шапка в две колонки: название слева, тайтл справа.
+         Фичи и кнопка — на всю ширину под ними. */
+      .bar { grid-template-columns: 1fr 1fr; gap: 12px 16px; }
+      .c1 { grid-column: 1; }
+      .c2 { grid-column: 2; }
+      .c4, .c6 { grid-column: 1 / -1; }
+      .demo { width: 100%; min-width: 0; }
+      .foot { left: 6px; right: 6px; text-align: center; }
+    }
+  </style>
+</head>
+<body>
+  <div class="page">
+
+    <header class="bar">
+      <div class="cell c1">
+                <span class="brand">Connector for Are.na</span>
+      </div>
+      <h1 class="cell c2">Save any media<br />to Are.na in one click</h1>
+      <div class="cell c4">
+        <div class="feature">
+        <span class="cap">One click</span>
+        <p>The badge remembers your last channel and saves there instantly. Picking a different one makes it the new default.</p>
+      </div>
+      <div class="feature">
+        <span class="cap">Stays out of the way</span>
+        <p>Skips avatars, backgrounds, interface chrome and adult sites. A size threshold keeps it off small icons. Per-site off switch.</p>
+      </div>
+      <div class="feature">
+        <span class="cap">Private by design</span>
+        <p>No analytics, no backend. Your token lives in local browser storage and requests go only to api.are.na.</p>
+      </div>
+      </div>
+      <div class="cell c6">
+        <a class="btn" href="https://chromewebstore.google.com/detail/abjammhidebcbmhfonnhhbjjmlndbidn" target="_blank" rel="noreferrer">
+            Add to browser
+            <span class="arr"><svg viewBox="0 0 24 24"><path d="M7 17 17 7"/><path d="M9 7h8v8"/></svg><svg viewBox="0 0 24 24"><path d="M7 17 17 7"/><path d="M9 7h8v8"/></svg></span>
+          </a>
+      </div>
+    </header>
+
+    <main class="hero">
+            <!-- Живое демо: та же механика, что в расширении -->
+      <div class="demo">
+        <div class="hint"><span class="cap">Try it — hover the badge</span></div>
+        <div class="shot" id="shot">
+          <video class="photo" src="demo.mp4" autoplay loop muted playsinline></video>
+
+          <div class="surface" id="surface">
+            <div class="head">
+              <div class="s-icon"><svg class="mark" viewBox="0 0 180 180"><path d="m177.4 111.3-24.6-19.4c-1.5-1.2-1.5-3.1 0-4.3l24.6-19.4c1.5-1.2 2.1-3.2 1.4-4.5-.7-1.3-2.8-1.7-4.6-.9l-29.4 11.7c-1.8.7-3.4-.2-3.8-2.1L136.6 41c-.2-1.9-1.7-3.4-3.2-3.4-1.4 0-3 1.5-3.2 3.4l-4.4 31.4c-.2 1.9-1.9 2.8-3.8 2.1L93.3 62.8c-1.8-.7-4.7-.7-6.5 0l-29 11.5c-1.8.7-3.4-.2-3.8-2.1l-4.3-31.4c-.2-1.9-1.7-3.4-3.2-3.4s-3 1.5-3.2 3.4L39 72.2c-.2 1.9-1.9 2.8-3.8 2.1L5.8 62.6c-1.8-.7-3.9-.2-4.6.9-.7 1.3-.1 3.3 1.4 4.5l24.6 19.4c1.5 1.2 1.5 3.1 0 4.3L2.6 111.1c-1.5 1.2-2.1 3.3-1.4 4.7s2.8 2 4.6 1.3L35 105.5c1.8-.7 3.4.2 3.7 2.1l4.1 31.6c.2 1.9 1.9 3.4 3.7 3.4 1.8 0 3.4-1.5 3.7-3.4l4.1-31.6c.2-1.9 1.9-2.8 3.7-2.1L86.6 117c1.8.7 4.7.7 6.5 0l28.7-11.5c1.8-.7 3.4.2 3.7 2.1l4.3 31.6c.2 1.9 1.9 3.4 3.7 3.4s3.4-1.5 3.7-3.4l4.1-31.6c.2-1.9 1.9-2.8 3.7-2.1l29.1 11.7c1.8.7 3.8.1 4.6-1.3.9-1.3.2-3.5-1.3-4.6zm-62.8-19.2-21.8 16.7c-1.5 1.2-4 1.2-5.6 0L65.5 92.1c-1.5-1.2-1.5-3.1 0-4.3l21.8-17.2c1.5-1.2 4-1.2 5.4 0l21.8 17.2c1.6 1.2 1.6 3.1.1 4.3z"/></svg></div>
+              <div class="s-open" id="sOpen">
+                <span class="s-name">d → uix</span>
+                <span class="s-caret"><svg viewBox="0 0 24 24"><path d="M6 9.5 12 15.5 18 9.5"/></svg></span>
+              </div>
+              <span class="s-title cap">Connect to</span>
+              <button class="s-save" id="sSave" title="Connect" aria-label="Connect"><svg viewBox="0 0 24 24"><path d="M5 12.5 10 17.5 19 7"/></svg></button>
+              <span class="s-close" id="sClose">✕</span>
+            </div>
+            <div class="sbody">
+              <div class="searchbar">
+                <input class="search" id="search" type="text" placeholder="Search channels" spellcheck="false" />
+                <svg class="mag" viewBox="0 0 16 16"><circle cx="6.8" cy="6.8" r="4.6"/><path d="M10.3 10.3 L14 14"/></svg>
+              </div>
+              <div class="list" id="list"></div>
+            </div>
+          </div>
+
+          <div class="toast" id="toast">
+            <span class="t-text" id="toastText"></span>
+            <a class="t-open" href="https://www.are.na" target="_blank" rel="noreferrer">Open</a>
+          </div>
+        </div>
+      </div>
+    </main>
+
+    <footer class="foot">
+      <span class="cap">Not an official Are.na product <a href="https://10byrs.com" target="_blank" rel="noreferrer">by 10byrs</a></span>
+    </footer>
+
+  </div>
+
+  <!-- Растекание чернил тремя ступенями силы: внешнее кольцо едва трогает буквы,
+       среднее плавит, ядро сливает в кляксу. Так эффект сам сходит в ноль по радиусу. -->
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+    <filter id="ink1" x="-30%" y="-30%" width="160%" height="160%">
+      <feTurbulence type="fractalNoise" baseFrequency="0.11" numOctaves="3" result="n" seed="7" />
+      <feDisplacementMap in="SourceGraphic" in2="n" scale="2.5" />
+      <feGaussianBlur stdDeviation="0.9" />
+      <feColorMatrix type="matrix" values="1 0 0 0 0  0 1 0 0 0  0 0 1 0 0  0 0 0 14 -3" />
+    </filter>
+    <filter id="ink2" x="-30%" y="-30%" width="160%" height="160%">
+      <feTurbulence type="fractalNoise" baseFrequency="0.11" numOctaves="3" result="n" seed="7" />
+      <feDisplacementMap in="SourceGraphic" in2="n" scale="5" />
+      <feGaussianBlur stdDeviation="1.8" />
+      <feColorMatrix type="matrix" values="1 0 0 0 0  0 1 0 0 0  0 0 1 0 0  0 0 0 18 -4" />
+    </filter>
+    <filter id="ink3" x="-30%" y="-30%" width="160%" height="160%">
+      <feTurbulence type="fractalNoise" baseFrequency="0.11" numOctaves="3" result="n" seed="7" />
+      <feDisplacementMap in="SourceGraphic" in2="n" scale="8" />
+      <feGaussianBlur stdDeviation="2.8" />
+      <feColorMatrix type="matrix" values="1 0 0 0 0  0 1 0 0 0  0 0 1 0 0  0 0 0 22 -4" />
+    </filter>
+  </svg>
+
+  <!-- DVD-заставка: исходное лого летает за контентом -->
+  <div class="dvd" id="dvd" aria-hidden="true"><svg viewBox="0 0 100 100" fill="none"><rect width="100" height="100" rx="50" fill="#171717"/>
+<path fill-rule="evenodd" clip-rule="evenodd" d="M37.074 28.4037C36.9733 27.5631 36.9091 27.0271 35.6986 27.0456C35.6714 27.052 35.6455 27.0577 35.6208 27.0631C35.4266 27.106 35.3072 27.1324 35.1707 27.3234C34.7363 27.9318 34.1542 32.6873 33.8861 34.8778C33.8411 35.2456 33.8049 35.5411 33.7798 35.7325C33.7518 35.9453 33.7295 36.1711 33.7066 36.4022C33.6401 37.0744 33.569 37.7925 33.3419 38.3747C33.2577 38.5905 33.1538 38.7638 32.9175 38.8305C32.6308 38.9115 32.3017 38.836 32.0228 38.7532C31.4948 38.5965 30.9703 38.3727 30.4511 38.1511C30.2026 38.0451 29.9553 37.9396 29.7095 37.8422L24.9367 35.9554C24.9005 35.9409 24.8364 35.9122 24.7501 35.8734C23.8848 35.4846 20.7792 34.0895 21.0214 36.0058C21.102 36.6434 22.4362 37.6138 23.3211 38.2574C23.5127 38.3967 23.6831 38.5207 23.8153 38.6227L27.9465 41.832C28.0788 41.9342 28.2314 42.0445 28.3932 42.1615C28.9772 42.5838 29.6812 43.0928 29.9833 43.6189C30.0739 43.7767 30.044 43.8933 29.9671 44.0493C29.7041 44.5832 26.0864 47.3058 24.2253 48.7065L24.2249 48.7068L24.2245 48.7071C23.8023 49.0249 23.4706 49.2745 23.289 49.4151C23.1327 49.536 22.9629 49.6599 22.7881 49.7872L22.7878 49.7874C22.2354 50.19 21.6345 50.6279 21.2611 51.1234C21.04 51.4167 20.9361 51.7269 21.0413 52.0864C21.1213 52.3601 21.3028 52.595 21.5634 52.7217C22.0961 52.9805 22.7977 52.7079 23.3237 52.5035L23.3928 52.4767C24.7083 51.9679 26.0159 51.4358 27.3231 50.9039L27.3234 50.9038C27.9042 50.6675 28.4851 50.4311 29.0664 50.1969C29.3199 50.0948 29.5742 49.9882 29.8294 49.8813L29.8298 49.8811C30.5254 49.5897 31.2281 49.2953 31.94 49.0796L31.9421 49.079C32.1976 49.0016 32.59 48.8827 32.8484 48.974C33.0426 49.0426 33.1598 49.1775 33.2337 49.3641C33.4256 49.849 33.489 50.4901 33.5467 51.0726C33.5658 51.2659 33.5843 51.4528 33.6066 51.6253C33.6463 51.9319 33.7043 52.4325 33.7751 53.0436C34.0537 55.4472 34.5305 59.5601 34.8668 60.3019C34.9814 60.5544 35.2069 60.7612 35.4531 60.8867C35.7156 61.0211 36.0058 61.0315 36.2844 60.9414C36.5801 60.8461 36.8446 60.6401 36.9864 60.3639C37.3014 59.7505 37.9031 54.7691 38.1672 52.5822C38.2131 52.2028 38.2488 51.9073 38.271 51.7336C38.2953 51.5433 38.3146 51.3416 38.3344 51.1351C38.3909 50.5444 38.4511 49.915 38.6441 49.4043C38.7178 49.2093 38.8338 49.0552 39.033 48.9751C39.5043 48.7856 41.7093 49.7102 44.0737 50.7017C46.5071 51.7221 49.1093 52.8133 50.1647 52.8339C51.1715 52.8535 53.6566 51.7935 56.0368 50.7782C58.4098 49.7659 60.6786 48.7981 61.274 48.9892C61.6768 49.2962 61.7286 49.7171 61.7869 50.1904C61.7921 50.2322 61.7973 50.2745 61.8028 50.3172L62.5871 56.2447C62.6218 56.5175 62.6545 56.7921 62.6874 57.0674L62.6875 57.0686L62.6877 57.0699C62.791 57.9371 62.8952 58.8113 63.0653 59.6595C63.1887 60.2753 63.3761 60.6379 63.9346 60.951C64.7446 61.075 65.3559 60.7782 65.5053 59.96C65.8209 58.229 66.0348 56.4745 66.2487 54.7203C66.408 53.4144 66.5672 52.1086 66.7683 50.8127C66.7825 50.7218 66.7952 50.6248 66.8083 50.5243L66.8084 50.5239L66.8084 50.5235C66.8788 49.9858 66.9624 49.3474 67.3442 49.006C68.0615 48.8052 70.3738 49.7996 72.7448 50.8192C75.5855 52.0409 78.5105 53.2989 78.8773 52.5806C79.0693 52.2047 78.9976 51.3962 78.9199 50.9845C77.5626 49.793 76.0781 48.6814 74.5943 47.5703C73.2725 46.5805 71.9512 45.5911 70.721 44.5462C70.5164 44.3724 70.3102 44.152 70.2729 43.8821C70.3718 43.2197 71.5796 42.3416 72.3634 41.7718C72.5209 41.6573 72.6612 41.5553 72.772 41.47L76.6403 38.4855C76.792 38.368 76.9508 38.2467 77.1132 38.1226L77.1143 38.1218L77.1146 38.1215C77.7467 37.6386 78.4329 37.1143 78.9632 36.6116C78.964 36.5508 78.9663 36.4805 78.9688 36.4039C78.9831 35.97 79.004 35.3351 78.7914 35.0969C78.2357 34.8564 77.3521 35.1377 76.8009 35.3578C73.9335 36.5043 71.0571 37.6521 68.1793 38.7698C67.6325 38.982 67.0955 38.8946 66.9043 38.2718C66.7296 37.7025 66.6478 37.0663 66.5682 36.4468L66.5682 36.4464C66.5474 36.2847 66.5268 36.1241 66.5047 35.9662L65.8213 30.9858C65.7986 30.8152 65.7792 30.5989 65.7575 30.3558C65.6254 28.8789 65.4045 26.4095 63.8034 27.1283C63.2716 27.3671 63.0709 29.0392 62.9698 29.881L62.9697 29.8818C62.9545 30.0084 62.9416 30.1161 62.9301 30.1974L62.2279 35.2754C62.1935 35.5293 62.1646 35.7894 62.1355 36.0516C62.0596 36.7347 61.9821 37.4322 61.8013 38.072C61.7253 38.3407 61.6099 38.705 61.3351 38.8301C60.8847 39.035 58.4098 38.0174 55.8773 36.9761C53.5837 36.0331 51.2427 35.0706 50.3156 34.9791C49.3007 34.8791 45.1275 36.6092 42.7192 37.6076C42.1784 37.8318 41.7266 38.0191 41.4195 38.1405C41.2655 38.2014 41.0985 38.2744 40.9238 38.3508C40.3121 38.6183 39.6051 38.9275 39.0245 38.9044C38.4052 38.5531 38.2199 36.8482 38.1053 35.7932C38.0827 35.5857 38.0629 35.4031 38.043 35.2611L37.3073 30.0521C37.2952 29.9615 37.2835 29.8701 37.2719 29.7784C37.2392 29.5216 37.2063 29.2625 37.1603 29.0105C37.1209 28.7949 37.0965 28.5917 37.074 28.4037ZM50.3145 37.4309C50.1547 37.3984 50.0054 37.4039 49.8451 37.4254C49.0321 37.814 47.0865 39.3344 46.3825 39.9336C46.153 40.1289 45.7316 40.4486 45.2319 40.8277C43.8687 41.862 41.9233 43.338 41.704 43.9349C42.1283 44.7145 44.2113 46.2114 46.0537 47.5355C47.2121 48.368 48.2755 49.1322 48.7718 49.6068C49.2055 50.0216 49.795 50.3376 50.4253 50.2365C51.4362 49.8065 58.1028 44.6469 58.5894 43.9139C58.4205 43.6548 58.2427 43.4312 58.0142 43.2203C57.1059 42.382 51.0918 37.5896 50.3145 37.4309Z" fill="white"/>
+<path d="M90 50C90 60.6087 85.7857 70.7828 78.2843 78.2843C70.7828 85.7857 60.6087 90 50 90C39.3913 90 29.2172 85.7857 21.7157 78.2843C14.2143 70.7828 10 60.6087 10 50" stroke="white" stroke-width="5" stroke-linecap="round"/></svg></div>
+
+  <script>
+    // Демо повторяет логику расширения: раскрытие на месте, выбор канала, тост.
+    const CHANNELS = [
+      ['d → uix', 492, 'public'],
+      ['art+me', 98, 'closed'],
+      ['x → z', 40, 'public'],
+      ['f → shn', 226, 'closed'],
+      ['w → ww', 809, 'private'],
+      ['o → bj', 592, 'public']
+    ];
+    const surface = document.getElementById('surface');
+    const list = document.getElementById('list');
+    const search = document.getElementById('search');
+    const toast = document.getElementById('toast');
+    const toastText = document.getElementById('toastText');
+    const sName = document.querySelector('.s-name');
+    let current = CHANNELS[0][0];
+    let toastTimer = null;
+
+    function showToast(name) {
+      toastText.textContent = 'Saved to \u201C' + name + '\u201D';
+      toast.classList.add('show');
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => toast.classList.remove('show'), 3200);
+    }
+
+    function row([name, count, vis], active) {
+      const el = document.createElement('div');
+      el.className = 'row v-' + vis + (active ? ' active' : '');
+      el.innerHTML = '<span class="title"></span><span class="count"></span>'
+        + '<span class="go"><svg viewBox="0 0 24 24"><path d="M5 12.5 10 17.5 19 7"/></svg></span>';
+      el.querySelector('.title').textContent = name;
+      el.querySelector('.count').textContent = count;
+      el.onclick = () => {
+        current = name;
+        sName.textContent = name;
+        close();
+        showToast(name);
+      };
+      return el;
+    }
+
+    function render(q) {
+      list.textContent = '';
+      const filtered = CHANNELS.filter(c => c[0].toLowerCase().includes((q || '').toLowerCase()));
+      if (!q) {
+        const g = document.createElement('div');
+        g.className = 'group cap'; g.textContent = 'recent';
+        list.append(g, row(CHANNELS.find(c => c[0] === current) || CHANNELS[0], true));
+        const g2 = document.createElement('div');
+        g2.className = 'group cap'; g2.textContent = 'all channels';
+        list.append(g2, ...CHANNELS.filter(c => c[0] !== current).map(c => row(c)));
+      } else {
+        list.append(...filtered.map(c => row(c, c[0] === current)));
+      }
+    }
+
+    function open() {
+      surface.classList.add('open');
+      render('');
+      search.value = '';
+      search.focus();
+    }
+    function close() { surface.classList.remove('open'); }
+
+    document.getElementById('sOpen').onclick = open;
+    document.querySelector('.s-icon').onclick = () => { if (!surface.classList.contains('open')) open(); };
+    document.getElementById('sClose').onclick = (e) => { e.stopPropagation(); close(); };
+    document.getElementById('sSave').onclick = (e) => {
+      e.stopPropagation();
+      const b = e.currentTarget;
+      b.classList.add('done');
+      setTimeout(() => b.classList.remove('done'), 1200);
+      showToast(current);
+    };
+    search.oninput = () => render(search.value);
+    document.addEventListener('mousedown', (e) => {
+      if (surface.classList.contains('open') && !surface.contains(e.target)) close();
+    });
+    document.addEventListener('keydown', (e) => { if (e.key === 'Escape') close(); });
+
+
+    // DVD-заставка: равномерный полёт, отскок от рамки экрана и от демо-карточки
+    if (!matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      const dvd = document.getElementById('dvd');
+      const shot = document.getElementById('shot');
+      const S = 60, PAD = 0; // лого касается самих краёв экрана
+      let x = PAD + 20, y = innerHeight - S - PAD - 20;
+      let dx = 84, dy = -66; // px/с — темп той самой заставки
+      let last = performance.now();
+
+      function step(t) {
+        const dt = Math.min((t - last) / 1000, 0.05); // пауза вкладки не телепортирует лого
+        last = t;
+        x += dx * dt;
+        y += dy * dt;
+
+        const R = innerWidth - S - PAD, B = innerHeight - S - PAD;
+        if (x <= PAD) { x = PAD; dx = Math.abs(dx); }
+        else if (x >= R) { x = R; dx = -Math.abs(dx); }
+        if (y <= PAD) { y = PAD; dy = Math.abs(dy); }
+        else if (y >= B) { y = B; dy = -Math.abs(dy); }
+
+        // демо-карточка — препятствие: выталкиваем по оси наименьшего проникновения
+        const r = shot.getBoundingClientRect();
+        if (x < r.right && x + S > r.left && y < r.bottom && y + S > r.top) {
+          const pen = [
+            [x + S - r.left, () => { x = r.left - S; dx = -Math.abs(dx); }],
+            [r.right - x, () => { x = r.right; dx = Math.abs(dx); }],
+            [y + S - r.top, () => { y = r.top - S; dy = -Math.abs(dy); }],
+            [r.bottom - y, () => { y = r.bottom; dy = Math.abs(dy); }]
+          ];
+          pen.sort((a, b) => a[0] - b[0])[0][1]();
+        }
+
+        dvd.style.transform = `translate(${x}px, ${y}px)`;
+        requestAnimationFrame(step);
+      }
+      requestAnimationFrame(step);
+    }
+
+    // Attract-режим для тача: ховера нет, поэтому бейдж сам показывает,
+    // как раскрывается — подсказка тоже меняется на «tap»
+    if (matchMedia('(hover: none)').matches) {
+      document.querySelector('.hint .cap').textContent = 'Try it — tap the badge';
+      if (!matchMedia('(prefers-reduced-motion: reduce)').matches) {
+        setInterval(() => {
+          if (surface.classList.contains('open')) return; // список открыт — не мешаем
+          surface.classList.add('attract');
+          setTimeout(() => surface.classList.remove('attract'), 2000);
+        }, 4500);
+      }
+    }
+
+    // Ink bleed: каждому текстовому блоку — три копии с фильтрами разной силы
+    for (const host of document.querySelectorAll('.c1, .c2, .feature, .foot, .demo .hint')) {
+      host.classList.add('ink-host');
+      const html = host.innerHTML;
+      for (const grade of ['i1', 'i2', 'i3']) {
+        const copy = document.createElement('div');
+        copy.className = 'ink-copy ' + grade;
+        copy.setAttribute('aria-hidden', 'true');
+        copy.innerHTML = html;
+        host.appendChild(copy);
+      }
+      host.addEventListener('mousemove', (e) => {
+        const r = host.getBoundingClientRect();
+        host.style.setProperty('--mx', (e.clientX - r.left) + 'px');
+        host.style.setProperty('--my', (e.clientY - r.top) + 'px');
+      });
+    }
+  </script>
+</body>
+</html>
