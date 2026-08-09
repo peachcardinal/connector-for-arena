@@ -348,8 +348,9 @@
       .c1 { grid-column: 1; }
       .c2 { grid-column: 2; }
       .c4, .c6 { grid-column: 1 / -1; }
-      .demo { width: 100%; min-width: 0; }
+      .demo { width: 100%; min-width: 0; margin-bottom: 24px; /* полоса под подвал */ }
       .foot { left: 6px; right: 6px; text-align: center; }
+      .dvd { width: 42px; height: 42px; } /* −30% от десктопных 60 */
     }
   </style>
 </head>
@@ -538,7 +539,9 @@
     if (!matchMedia('(prefers-reduced-motion: reduce)').matches) {
       const dvd = document.getElementById('dvd');
       const shot = document.getElementById('shot');
-      const S = 60, PAD = 0; // лого касается самих краёв экрана
+      let S = dvd.offsetWidth || 60; // размер из CSS: 60 на десктопе, 42 на мобиле
+      const PAD = 0; // лого касается самих краёв экрана
+      addEventListener('resize', () => { S = dvd.offsetWidth || 60; });
       let x = PAD + 20, y = innerHeight - S - PAD - 20;
       let dx = 84, dy = -66; // px/с — темп той самой заставки
       let last = performance.now();
