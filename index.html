@@ -542,8 +542,10 @@
       let S = dvd.offsetWidth || 60; // размер из CSS: 60 на десктопе, 42 на мобиле
       const PAD = 0; // лого касается самих краёв экрана
       addEventListener('resize', () => { S = dvd.offsetWidth || 60; });
-      let x = PAD + 20, y = innerHeight - S - PAD - 20;
-      let dx = 84, dy = -66; // px/с — темп той самой заставки
+      // старт из левого верхнего угла: снизу на мобиле лого рождалось бы
+      // в щели под демо-блоком, которая меньше его самого, и застревало там
+      let x = PAD + 20, y = PAD + 20;
+      let dx = 84, dy = 66; // px/с — темп той самой заставки
       let last = performance.now();
 
       function step(t) {
